@@ -7,7 +7,7 @@ import requests
 
 from mock_api import MockTicketAPI
 
-MAX_FAILURES = 3  # give up after 3 failures in a row on one page
+MAX_FAILURES = 5  # give up after 5 failures in a row on one page
 
 
 class ApiError(RuntimeError):
