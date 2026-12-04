@@ -2,6 +2,7 @@
 import os
 
 import pandas as pd
+from schema_check import SCHEMA, summarise
 
 MISSING_WORDS = ["", "NA", "null", "None"]
 
@@ -65,14 +66,178 @@ def write_audit(checks, path="outputs/audit_report.csv"):
     pd.DataFrame(checks, columns=["check", "value"]).to_csv(path, index=False)
 
 
+CLEAN_COLUMNS = [
+    "subscriber_id", "name", "phone", "city", "plan_id", "contract",
+    "tenure_months", "monthly_charges_inr", "support_calls_30d", "autopay",
+    "signup_date", "cancellation_reason", "retention_offer_declined", "churned",
+    "tenure_months_imputed", "monthly_charges_inr_imputed",
+    "support_calls_30d_imputed", "billing_mismatch", "signup_date_invalid",
+]
+
+
+def trim_all(df):
+    """Step i: trim every column and collapse repeated inner spaces."""
+    out = df.copy()
+    for col in out.columns:
+        out[col] = out[col].str.strip().str.replace(r"\s+", " ", regex=True)
+    return out
+
+
+def mark_missing(df):
+    """Step ii: '', NA, null, None become missing (except cancellation_reason)."""
+    out = df.copy()
+    for col in out.columns:
+        if col != "cancellation_reason":
+            out[col] = out[col].mask(out[col].isin(MISSING_WORDS))
+    return out
+
+
+def normalise_text(df):
+    """Step iii: tidy name, phone, contract and city."""
+    out = df.copy()
+    out["name"] = out["name"].str.title()
+    out["phone"] = out["phone"].str.replace(r"\D", "", regex=True).str[-10:]
+    out["contract"] = (
+        out["contract"].str.lower()
+        .str.replace(" ", "-", regex=False)
+        .str.replace("mnth-to-month", "month-to-month", regex=False)
+    )
+    out["city"] = out["city"].str.title()
+    return out
+
+
+def remove_duplicates(df):
+    """Step iv: drop exact copies, then keep the latest row per subscriber_id."""
+    out = df.copy()
+    n0 = len(out)
+    out = out.drop_duplicates()                       # keeps the first copy
+    exact = n0 - len(out)
+
+    out = out.reset_index(drop=True)
+    out["_pos"] = range(len(out))                     # position in the file
+    out["_updated"] = pd.to_datetime(out["last_updated"], errors="coerce")
+    out = out.sort_values(["subscriber_id", "_updated", "_pos"], na_position="first")
+    n1 = len(out)
+    out = out.drop_duplicates(subset="subscriber_id", keep="last")  # latest, then later in file
+    stale = n1 - len(out)
+    out = out.sort_values("_pos").drop(columns=["_pos", "_updated"]).reset_index(drop=True)
+    return out, exact, stale
+
+
+def reject_bad_plans(df, plans):
+    """Step v: reject rows whose plan_id is missing or not in plans.csv."""
+    valid = set(plans["plan_id"])
+    missing = df["plan_id"].isna()
+    unknown = ~missing & ~df["plan_id"].isin(valid)
+    rejected = [
+        {"entity": "subscriber", "record_id": sid, "reason": "missing_plan_id"}
+        for sid in df.loc[missing, "subscriber_id"]
+    ]
+    rejected += [
+        {"entity": "subscriber", "record_id": sid, "reason": "unknown_plan_id"}
+        for sid in df.loc[unknown, "subscriber_id"]
+    ]
+    return df[~(missing | unknown)].copy(), rejected
+
+
+def convert_and_impute(df):
+    """Steps vi and vii: make numbers, blank out impossible ones, fill with medians."""
+    out = df.copy()
+    tenure = pd.to_numeric(out["tenure_months"], errors="coerce")
+    tenure = tenure.where(tenure.between(1, 72))
+    charges = pd.to_numeric(out["monthly_charges_inr"], errors="coerce")
+    charges = charges.where(charges > 0)
+    calls = pd.to_numeric(out["support_calls_30d"], errors="coerce")
+
+    out["tenure_months_imputed"] = tenure.isna()
+    out["monthly_charges_inr_imputed"] = charges.isna()
+    out["support_calls_30d_imputed"] = calls.isna()
+
+    plan_median = charges.groupby(out["plan_id"]).transform("median")
+    out["tenure_months"] = tenure.fillna(tenure.median())
+    out["monthly_charges_inr"] = charges.fillna(plan_median)
+    out["support_calls_30d"] = calls.fillna(calls.median())
+    return out
+
+
+def fix_signup_date(df):
+    """Step viii: write YYYY-MM-DD; unreadable dates become '' and are flagged."""
+    out = df.copy()
+    parsed = pd.to_datetime(out["signup_date"], errors="coerce")
+    out["signup_date_invalid"] = parsed.isna()
+    out["signup_date"] = parsed.dt.strftime("%Y-%m-%d").fillna("")
+    return out
+
+
+def flag_billing_mismatch(df):
+    """Step ix: flag total_billed_inr != tenure x charges (never change the total)."""
+    out = df.copy()
+    total = pd.to_numeric(out["total_billed_inr"], errors="coerce")
+    eligible = ~(out["tenure_months_imputed"] | out["monthly_charges_inr_imputed"])
+    expected = out["tenure_months"] * out["monthly_charges_inr"]
+    out["billing_mismatch"] = eligible & (total != expected)
+    return out
+
+
+def finish_subscribers(df):
+    """Step x: whole numbers, sort, and keep the 19 columns in order."""
+    out = df.copy()
+    for col in ["tenure_months", "support_calls_30d", "retention_offer_declined", "churned"]:
+        out[col] = pd.to_numeric(out[col]).astype(int)
+    out = out.sort_values("subscriber_id").reset_index(drop=True)
+    return out[CLEAN_COLUMNS]
+
+
+def clean_subscribers(raw, plans):
+    """Run steps i to x in order. Returns (clean table, log numbers, rejected rows)."""
+    df = trim_all(raw)
+    df = mark_missing(df)
+    df = normalise_text(df)
+    df, exact, stale = remove_duplicates(df)
+    df, rejected = reject_bad_plans(df, plans)
+    df = convert_and_impute(df)
+    df = fix_signup_date(df)
+    df = flag_billing_mismatch(df)
+    df = finish_subscribers(df)
+    info = {
+        "exact_duplicates_dropped": exact,
+        "stale_key_duplicates_dropped": stale,
+        "rejected_subscribers": len(rejected),
+        "imputed_tenure_months": int(df["tenure_months_imputed"].sum()),
+        "imputed_monthly_charges_inr": int(df["monthly_charges_inr_imputed"].sum()),
+        "imputed_support_calls_30d": int(df["support_calls_30d_imputed"].sum()),
+        "billing_mismatch_flagged": int(df["billing_mismatch"].sum()),
+        "signup_date_invalid_flagged": int(df["signup_date_invalid"].sum()),
+        "subscribers_out": len(df),
+    }
+    return df, info, rejected
+
+
+def write_subscribers(df, path="data/clean/subscribers.csv"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    df.to_csv(path, index=False, lineterminator="\n")
+
+
 def main():
     raw = read_raw()
     plans = read_plans()
-    checks = audit(raw, plans)
-    write_audit(checks)
-    for name, value in checks:
-        print(name, value)
+    write_audit(audit(raw, plans))
+
+    clean, info, rejected = clean_subscribers(raw, plans)
+    write_subscribers(clean)
+    print(info)
+
+    # quick self-checks against the brief
+    print("rows", len(clean), "| columns", len(clean.columns))
+    print("churned sum", clean["churned"].sum(), "| autopay Yes", (clean["autopay"] == "Yes").sum())
+    print("cities", clean["city"].nunique(), "| contracts", sorted(clean["contract"].unique()))
+    print("unique ids", clean["subscriber_id"].is_unique, "| unique phones", clean["phone"].is_unique,
+          "| phone lengths", sorted(clean["phone"].str.len().unique()))
+    print("empty signup dates", (clean["signup_date"] == "").sum())
+    saved = pd.read_csv("data/clean/subscribers.csv", dtype=str, keep_default_na=False)
+    print(summarise(saved.to_dict("records"), SCHEMA, "clean"))
 
 
 if __name__ == "__main__":
     main()
+
