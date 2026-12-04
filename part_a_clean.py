@@ -1,8 +1,13 @@
 """part_a_clean.py - audit and clean the raw subscriber export."""
+import hashlib
+import json
 import os
 
 import pandas as pd
-from schema_check import SCHEMA, summarise
+
+from mock_api import MockTicketAPI
+from part_a_ingest import fetch_all
+from schema_check import SCHEMA, summarise, write_validation_report
 
 MISSING_WORDS = ["", "NA", "null", "None"]
 
@@ -217,25 +222,108 @@ def write_subscribers(df, path="data/clean/subscribers.csv"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     df.to_csv(path, index=False, lineterminator="\n")
 
+TICKET_COLUMNS = [
+    "ticket_id", "subscriber_id", "created_at", "category", "channel",
+    "priority", "city", "agent_id", "resolution_hours", "text",
+]
+
+LOG_KEYS = [
+    "exact_duplicates_dropped", "stale_key_duplicates_dropped",
+    "rejected_subscribers", "imputed_tenure_months",
+    "imputed_monthly_charges_inr", "imputed_support_calls_30d",
+    "billing_mismatch_flagged", "signup_date_invalid_flagged",
+    "subscribers_out", "tickets_out", "usage_rows_out",
+    "rejected_tickets", "rejected_usage_rows",
+]
+
+
+def clean_tickets(clean_subs):
+    """Fetch the tickets, drop orphans, parse created_at, order by ticket_id."""
+    rows, _ = fetch_all(MockTicketAPI(), sleep=lambda s: None)  # nothing really sleeps
+    df = pd.DataFrame(rows)[TICKET_COLUMNS]
+    known = set(clean_subs["subscriber_id"])
+    orphan = ~df["subscriber_id"].isin(known)
+    rejected = [
+        {"entity": "ticket", "record_id": tid, "reason": "orphan_subscriber"}
+        for tid in df.loc[orphan, "ticket_id"]
+    ]
+    df = df[~orphan].copy()
+    df["created_at"] = pd.to_datetime(df["created_at"], errors="coerce")
+    df = df.sort_values("ticket_id").reset_index(drop=True)
+    return df, rejected
+
+
+def clean_usage(clean_subs, path="data/monthly_usage.csv"):
+    """Drop the usage rows of subscribers that are not in the clean table."""
+    usage = pd.read_csv(path, dtype=str, keep_default_na=False)
+    known = set(clean_subs["subscriber_id"])
+    orphan = ~usage["subscriber_id"].isin(known)
+    rejected = [
+        {"entity": "monthly_usage", "record_id": "%s|%s" % (sid, month),
+         "reason": "orphan_subscriber"}
+        for sid, month in zip(usage.loc[orphan, "subscriber_id"], usage.loc[orphan, "month"])
+    ]
+    return usage[~orphan].copy(), rejected
+
+
+def sha256_of(path):
+    """A fingerprint of a file."""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def full_run():
+    """One complete cleaning run: writes the three clean files."""
+    raw = read_raw()
+    plans = read_plans()
+    subs, info, rejected_subs = clean_subscribers(raw, plans)
+    write_subscribers(subs)
+
+    tickets, rejected_tickets = clean_tickets(subs)
+    tickets.to_csv("data/clean/tickets.csv", index=False, lineterminator="\n")
+
+    usage, rejected_usage = clean_usage(subs)
+    usage.to_csv("data/clean/monthly_usage.csv", index=False, lineterminator="\n")
+
+    info = dict(info)
+    info["tickets_out"] = len(tickets)
+    info["usage_rows_out"] = len(usage)
+    info["rejected_tickets"] = len(rejected_tickets)
+    info["rejected_usage_rows"] = len(rejected_usage)
+    rejected = rejected_subs + rejected_tickets + rejected_usage
+    return info, rejected, tickets, sha256_of("data/clean/subscribers.csv")
+
 
 def main():
     raw = read_raw()
     plans = read_plans()
     write_audit(audit(raw, plans))
 
-    clean, info, rejected = clean_subscribers(raw, plans)
-    write_subscribers(clean)
-    print(info)
+    info, rejected, tickets, sha1 = full_run()     # run 1
+    info, rejected, tickets, sha2 = full_run()     # run 2 (must give the same fingerprint)
+
+    os.makedirs("outputs", exist_ok=True)
+    pd.DataFrame(rejected, columns=["entity", "record_id", "reason"]).to_csv(
+        "outputs/rejected_rows.csv", index=False)
+
+    log = {key: info[key] for key in LOG_KEYS}
+    log["sha256_run1"] = sha1
+    log["sha256_run2"] = sha2
+    with open("outputs/clean_log.json", "w", encoding="utf-8") as f:
+        json.dump(log, f, indent=2)
+
+    clean_subs = pd.read_csv("data/clean/subscribers.csv", dtype=str, keep_default_na=False)
+    write_validation_report(raw.to_dict("records"), clean_subs.to_dict("records"))
 
     # quick self-checks against the brief
-    print("rows", len(clean), "| columns", len(clean.columns))
-    print("churned sum", clean["churned"].sum(), "| autopay Yes", (clean["autopay"] == "Yes").sum())
-    print("cities", clean["city"].nunique(), "| contracts", sorted(clean["contract"].unique()))
-    print("unique ids", clean["subscriber_id"].is_unique, "| unique phones", clean["phone"].is_unique,
-          "| phone lengths", sorted(clean["phone"].str.len().unique()))
-    print("empty signup dates", (clean["signup_date"] == "").sum())
-    saved = pd.read_csv("data/clean/subscribers.csv", dtype=str, keep_default_na=False)
-    print(summarise(saved.to_dict("records"), SCHEMA, "clean"))
+    print({k: v for k, v in log.items() if not k.startswith("sha256")})
+    print("hashes equal:", sha1 == sha2)
+    print("tickets rows", len(tickets),
+          "| empty resolution_hours", int(tickets["resolution_hours"].isna().sum()),
+          "| unreadable created_at", int(tickets["created_at"].isna().sum()))
+    rej = pd.DataFrame(rejected)
+    print(rej.groupby(["entity", "reason"]).size())
+    print("rejected_rows total", len(rej))
 
 
 if __name__ == "__main__":
