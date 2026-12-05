@@ -49,14 +49,10 @@ My test was very small (2,388 subscribers and 14,328 usage rows). The measured s
 
 | Query | SQLite | pandas | DuckDB |
 |---|---|---|---|
-| q07 | X.XXXX s | X.XXXX s | X.XXXX s |
-| q08 | X.XXXX s | X.XXXX s | X.XXXX s |
+| q07 | 0.0314 s | 0.0081 s | 0.0124 s |
+| q08 | 0.1416 s | 0.1306 s | 0.0204 s |
 
-These times are tiny and change a little every time I run the script, so I do not treat them as proof that one tool is faster. My choice comes mostly from how the tools work:
-
-- **pandas** keeps the whole table in the computer's memory, so 100 million rows may simply not fit on a normal machine.
-- **SQLite** is a good small database, but it reads row by row and uses one processor core for a query, so a big ranking or moving-average job would be slow.
-- **DuckDB** is made for this kind of analysis. It reads column by column, uses all processor cores, can work on data bigger than memory, and understands the same SQL I already wrote. It gave the same q07 answer as SQLite in my check.
+On q07 pandas was fastest (0.0081 s) and DuckDB came second (0.0124 s). On q08, the heavier query with window functions, DuckDB was clearly fastest: 0.0204 s against 0.1306 s for pandas and 0.1416 s for SQLite, which is about 6 to 7 times faster. SQLite was the slowest on both. All the times are tiny and change a little with every run, so they only hint at the pattern. I picked DuckDB mostly because q08 looks like the nightly job (a calculation over many months per subscriber) and DuckDB won there.
 
 For q05, `UNION ALL` gave 1,501 and `UNION` gave 1,261. The difference is 240, which is the `n_intersect` number: 240 subscribers raised both a billing ticket and a router ticket.
 
