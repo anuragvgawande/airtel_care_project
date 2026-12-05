@@ -104,7 +104,7 @@ def task3(df):
     rows.append(("T1", "one-sample t: mean resolution time = 24 hours", t1, n - 1, p1))
 
     # T2: weekday vs weekend, Welch standard error with n1 + n2 - 2 degrees of freedom
-    day = pd.to_datetime(df["created_at"]).dt.dayofweek
+    day = pd.to_datetime(df["created_at"]).dt.day_of_week
     weekday = hours[day < 5]
     weekend = hours[day >= 5]
     n1, n2 = len(weekday), len(weekend)
