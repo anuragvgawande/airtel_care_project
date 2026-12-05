@@ -293,6 +293,35 @@ def full_run():
     rejected = rejected_subs + rejected_tickets + rejected_usage
     return info, rejected, tickets, sha256_of("data/clean/subscribers.csv")
 
+def imputation_experiment(subs, path="outputs/imputation_experiment.csv"):
+    """Hide 200 known charges, guess them 3 ways, measure the average error in rupees."""
+    import random
+
+    # only subscribers whose charge was really there in the raw file
+    known = subs[~subs["monthly_charges_inr_imputed"]]
+    known = known.sort_values("subscriber_id").reset_index(drop=True)
+
+    rng = random.Random(7)
+    hidden_pos = rng.sample(range(len(known)), 200)
+
+    hidden = known.loc[hidden_pos]
+    rest = known.drop(index=hidden_pos)
+
+    truth = hidden["monthly_charges_inr"]
+    guess_mean = rest["monthly_charges_inr"].mean()
+    guess_median = rest["monthly_charges_inr"].median()
+    plan_medians = rest.groupby("plan_id")["monthly_charges_inr"].median()
+    guess_plan = hidden["plan_id"].map(plan_medians)
+
+    rows = [
+        {"strategy": "global_mean", "mae_inr": round(float((truth - guess_mean).abs().mean()), 2)},
+        {"strategy": "global_median", "mae_inr": round(float((truth - guess_median).abs().mean()), 2)},
+        {"strategy": "plan_median", "mae_inr": round(float((truth - guess_plan).abs().mean()), 2)},
+    ]
+    result = pd.DataFrame(rows, columns=["strategy", "mae_inr"])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    result.to_csv(path, index=False)
+    return result
 
 def main():
     raw = read_raw()
@@ -314,6 +343,8 @@ def main():
 
     clean_subs = pd.read_csv("data/clean/subscribers.csv", dtype=str, keep_default_na=False)
     write_validation_report(raw.to_dict("records"), clean_subs.to_dict("records"))
+    experiment = imputation_experiment(pd.read_csv("data/clean/subscribers.csv"))
+    print(experiment)
 
     # quick self-checks against the brief
     print({k: v for k, v in log.items() if not k.startswith("sha256")})
