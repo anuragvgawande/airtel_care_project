@@ -16,6 +16,8 @@ python part_a_clean.py
 python build_db.py
 python run_queries.py
 python part_b_reconcile.py
+python part_c_stats.py
+pytest -q tests/test_charts.py > outputs/pytest_charts.txt
 ```
 
 On Mac or Linux, replace the second command with `source .venv/bin/activate`.
@@ -28,6 +30,8 @@ What each command does:
 - `python build_db.py` builds `data/care.db`, loads the clean files, and writes `outputs/db_counts.csv` and `outputs/constraint_tests.csv`.
 - `python run_queries.py` runs the nine queries in `queries.sql` and writes `outputs/sql_<name>.csv`.
 - `python part_b_reconcile.py` checks SQLite against pandas and DuckDB, writes the reconciliation and timing files, and copies the q09 result to `outputs/subscriber_features.csv`.
+- `python part_c_stats.py` writes the statistics files in `outputs/`: `descriptives.csv`, `outliers.csv`, `sampling.csv`, `clt.json`, `hypothesis_tests.csv`, `confidence_intervals.csv` and `error_rates.csv`.
+- `pytest -q tests/test_charts.py > outputs/pytest_charts.txt` runs the chart tests (`charts.py`) and saves their result.
 
 ## Part A answers
 
@@ -68,3 +72,27 @@ For q05, `UNION ALL` gave 1,501 and `UNION` gave 1,261. The difference is 240, w
 - **unique_phone:** someone tried to give a new subscriber a phone number that is already used. Without the rule, one person could have two accounts, and a call or message could reach the wrong customer.
 - **not_null_name:** someone tried to add a subscriber with no name. Without the rule, the care team would see blank names, and filters such as names starting with A would skip that row without any warning.
 - **fk_unknown_subscriber:** someone tried to add a ticket for subscriber S9999, who does not exist. Without the rule, ticket counts and resolution averages would include tickets that belong to nobody, so they would not match the subscriber totals.
+
+## Part C answers
+
+### C-1
+
+- **T1 (one-sample t-test).** H0: the average resolution time is 24 hours. H1: it is not 24 hours (two-sided). I used a one-sample test because there is one group of tickets and one fixed target number to compare it with. Decision: reject H0 (t = 7.30, p far below 0.001); tickets really take longer than the 24-hour promise, about 26.1 hours on average, and luck cannot explain that.
+- **T2 (two-sample t-test).** H0: weekday and weekend tickets have the same average resolution time. H1: they differ. I used an independent two-sample test because weekday tickets and weekend tickets are different tickets, with no pairing between them, and there are only two groups, so ANOVA is not needed. Decision: fail to reject H0 (t = -1.34, p = 0.18); there is no clear sign that weekend tickets are handled faster or slower.
+- **T3 (paired t-test).** H0: the average difference between an agent's hours before and after the change is 0. H1: it is not 0. I used a paired test because the same 30 agents are measured twice, so each agent is compared with themselves, and an independent test would ignore that link. Decision: reject H0 (t = 4.82, p = 0.00004); agents were faster after the change, and this is very unlikely to be luck.
+- **T4 (one-way ANOVA).** H0: the four metro cities have the same average resolution time. H1: at least one city is different. I used ANOVA because there are more than two groups, and running many two-group tests would raise the chance of a false alarm. Decision: reject H0 (F = 12.38, p = 0.00000005); the cities are not equally fast. The test does not say which one, but the intervals point to Hyderabad as the slowest.
+- **T5 (chi-square test of independence).** H0: the mix of contact channels does not depend on the city. H1: the channel mix is different in different cities. I used chi-square because both things are categories and the data is a table of counts, not an average. Decision: reject H0 (chi-square = 42.39, p = 0.00000015); customers in different cities use the channels in different proportions.
+
+### C-2. Trade-off
+
+When the true average really is 24 hours (so H0 is true), the test wrongly said "reject" in 6.75% of the 40-ticket studies and in 5.5% of the 160-ticket studies. Both are close to the 5% I allowed, so the false-alarm rate is fine at either size. When the true average is 28 hours (so H0 is false), the test noticed it in only 25.7% of the 40-ticket studies, so it missed it 74.3% of the time. With 160 tickets it noticed in 89.9% of the studies and missed only 10.1%. So the power at 28 hours is 0.257 with 40 tickets and 0.899 with 160 tickets. Going from 40 to 160 tickets means reviewing 120 extra tickets in every study, four times the work, and in return the chance of catching a 4-hour slowdown goes from about 1 in 4 to about 9 in 10.
+
+### C-3
+
+- **City bar chart.** Audience: the regional care managers who decide where to add staff. Message: Hyderabad is the slowest city, with tickets taking 30.1 hours on average against 26.1 hours overall. A bar chart fits because it compares one number across only four named groups, and the bars start at zero, so a longer bar really means a longer wait.
+- **Histogram.** Audience: the head of customer care, who owns the promise of quick resolution. Message: half of the tickets close within 21.9 hours, but 1 in 20 takes over 59 hours. A histogram fits because the question is about the shape of one number across thousands of tickets, and it shows the long tail on the right (skew 2.06), which an average alone would hide.
+- **Correlation heatmap.** Audience: the data team that will build the churn model. Message: usage_change_pct has the strongest link to churn among the features we can use (r = -0.30), which means subscribers whose data usage dropped are more likely to leave. A heatmap fits because it shows every pair of numeric columns at once, so the team can spot both useful signals and columns that repeat each other.
+
+### C-4. Trade-off
+
+I would send tickets to manual review with the **IQR rule at 1.5**. It flags 160 tickets, which is about 4.6% of the 3,492 closed tickets and is a workload a team can handle. A stricter rule (IQR 3.0) would send only 34 tickets, which is easy to review, but it would miss 126 of the 160 slow tickets. A looser rule (IQR 1.0) would send 254 tickets, 94 more than the 1.5 rule, which is almost 60% more work for tickets that are only moderately slow. The z-score rule at 3 flags 64 tickets, but it assumes the data is bell-shaped and mine is strongly skewed (skew 2.06), and the few very slow tickets also stretch the average and the standard deviation, so it flags fewer slow tickets than it should.
