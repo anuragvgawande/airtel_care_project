@@ -9,12 +9,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 
 NUMERIC = ["tenure_months", "monthly_charges_inr", "support_calls_30d", "autopay",
            "tickets_90d", "avg_resolution_hours", "high_priority_tickets",
@@ -111,6 +114,51 @@ def task2_leakage(d):
     comparison.to_csv("outputs/leakage_model_comparison.csv", index=False)
     return scan, comparison
 
+# ---------- Task 3: sixteen models with cross-validation ----------
+
+def sixteen_models():
+    """The sixteen models, in the order of the brief."""
+    models = {"lr": LogisticRegression(max_iter=1000, random_state=42)}
+    for k in (3, 5, 7, 9, 11):
+        models["knn_k%d" % k] = KNeighborsClassifier(n_neighbors=k)            # Euclidean
+    models["knn_k7_manhattan"] = KNeighborsClassifier(n_neighbors=7, p=1)
+    models["dt_entropy"] = DecisionTreeClassifier(criterion="entropy", random_state=42)
+    models["dt_gini"] = DecisionTreeClassifier(criterion="gini", random_state=42)
+    models["dt_entropy_d4"] = DecisionTreeClassifier(criterion="entropy", max_depth=4,
+                                                     random_state=42)
+    for trees in (10, 20, 50, 100):
+        models["rf_%d" % trees] = RandomForestClassifier(n_estimators=trees, random_state=42)
+    for rate in (0.1, 0.5):
+        models["gb_lr%s" % rate] = GradientBoostingClassifier(
+            learning_rate=rate, max_depth=3, n_estimators=100, random_state=42)
+    return models
+
+
+def task3_model_comparison(d):
+    cv = StratifiedKFold(5, shuffle=True, random_state=42)
+    rows = []
+    for name, model in sixteen_models().items():
+        scores = cross_validate(
+            make_model(model), d.X_train, d.y_train, cv=cv,
+            scoring={"f1": "f1", "auc": "roc_auc", "acc": "accuracy"},
+            return_train_score=True)
+        auc_mean = scores["test_auc"].mean()
+        auc_std = scores["test_auc"].std(ddof=1)                  # sample standard deviation
+        rows.append({
+            "model": name,
+            "cv_f1_mean": scores["test_f1"].mean(),
+            "cv_f1_std": scores["test_f1"].std(ddof=1),
+            "cv_auc_mean": auc_mean,
+            "cv_auc_std": auc_std,
+            "cv_auc_low": auc_mean - 2 * auc_std,
+            "cv_auc_high": auc_mean + 2 * auc_std,
+            "cv_accuracy_mean": scores["test_acc"].mean(),
+            "train_accuracy_mean": scores["train_acc"].mean(),
+            "fit_seconds_mean": scores["fit_time"].mean(),
+        })
+    result = pd.DataFrame(rows).round(4)
+    result.to_csv("outputs/model_comparison.csv", index=False)
+    return result
 
 def main():
     d = prepare()
@@ -124,6 +172,9 @@ def main():
     print(scan.to_string(index=False))
     print("\n-- leakage model comparison --")
     print(comparison.to_string(index=False))
+    models = task3_model_comparison(d)
+    print("\n-- model comparison --")
+    print(models[["model", "cv_f1_mean", "cv_auc_mean", "cv_accuracy_mean", "train_accuracy_mean"]].to_string(index=False))
 
 
 if __name__ == "__main__":
