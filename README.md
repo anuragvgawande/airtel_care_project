@@ -98,3 +98,35 @@ When the true average really is 24 hours (so H0 is true), the test wrongly said 
 ### C-4. Trade-off
 
 I would send tickets to manual review with the **IQR rule at 1.5**. It flags 160 tickets, which is about 4.6% of the 3,492 closed tickets and is a workload a team can handle. A stricter rule (IQR 3.0) would send only 34 tickets, which is easy to review, but it would miss 126 of the 160 slow tickets. A looser rule (IQR 1.0) would send 254 tickets, 94 more than the 1.5 rule, which is almost 60% more work for tickets that are only moderately slow. The z-score rule at 3 flags 64 tickets, but it assumes the data is bell-shaped and mine is strongly skewed (skew 2.06), and the few very slow tickets also stretch the average and the standard deviation, so it flags fewer slow tickets than it should.
+
+## Part D answers
+
+### D-1
+
+Two columns are leaks: `retention_offer_declined` and `cancellation_reason`. Both record something that happens after a subscriber has already gone through the leaving process (a cancellation reason only exists for someone who cancelled, and a declined retention offer only exists once someone is being kept), so at the moment of prediction, while the subscriber is still active, they do not exist yet. The numbers show it: alone, `cancellation_reason` (filled or empty) separates churners perfectly (single-feature AUC 1.000) and `retention_offer_declined` almost perfectly (0.923), while every honest feature stays at or below 0.723. Adding them lifts the logistic regression's test AUC from 0.860 to 1.000, and the largest coefficient becomes 3.6446, about 21 times the median of the others (0.1708). A model like that looks perfect but would be useless in real life. One check that would catch a similar column early: before training, compute every feature's single-feature AUC and ask when the column is written; anything at 0.90 or above stops the pipeline until someone proves the value is known before the prediction date.
+
+### D-2. Trade-off
+
+I would ship the **logistic regression (lr)**. It has the highest cross-validated AUC (0.8783, two-standard-deviation range 0.8225 to 0.9340) and the highest F1 (0.5447). Its training accuracy (0.9024) and cross-validated accuracy (0.8984) are almost the same, so it does not overfit, and it fits in 0.0126 seconds. The closest rival, `gb_lr0.1`, has AUC 0.8698 (range 0.8237 to 0.9159), so the ranges overlap and I cannot claim it is worse, but it is about 24 times slower (0.2994 s), and its training accuracy (0.9437) is five points above its cross-validated accuracy (0.8937).
+
+I rejected two models. `dt_entropy` (an unlimited tree) memorised the training rows (train accuracy 1.000 against cross-validated 0.8419, a gap of 0.158) and has a very low AUC of 0.6708 (range 0.6493 to 0.6923), far below the lowest value of logistic regression. `rf_100` also memorised (0.9999 against 0.8906, a gap of 0.109), has a lower AUC (0.8509) and F1 (0.4720), and is about 22 times slower (0.2801 s).
+
+What my pick costs: logistic regression only draws straight-line relationships, so it could miss a more complicated pattern that a tree might find. But in my measured results the complicated models did not gain anything, and in return I get coefficients a care manager can read, a model that trains in a blink, and the lowest risk of overfitting.
+
+### D-3. Trade-off
+
+I would ship **class_weight="balanced"** for the call list. It raises recall from 0.3485 to 0.7576, so the list catches about 50 of the 66 churners in the test set instead of 23, and its F1 is the best of the three (0.5000 against 0.4554). SMOTE gives almost the same result (recall 0.7424, F1 0.4975, AUC 0.8566) but needs an extra step that adds 1,380 artificial churners to the training rows (1,910 became 3,290), so it is more complicated for no gain. The ranking quality is the same for all three (AUC about 0.86), so the strategies mostly move the cut-off.
+
+What the choice costs: accuracy falls from 0.8849 to 0.7908, and precision falls from 0.6571 to 0.3731, so only about 37 of every 100 people called are real churners instead of 66, and the team makes roughly 84 wasted calls instead of 12. I accept that because accuracy is a weak score here: the lazy model that never flags anyone already gets 0.8619, and the uncorrected model (0.8849) barely beats it while missing two thirds of the churners. A missed churner costs more than a wasted call.
+
+### D-4. Trade-off
+
+On the 478 test subscribers, the net-value threshold (0.30) earns INR 27,160 and the F1-optimal threshold (0.25) earns INR 26,700, so choosing by F1 instead of by money loses INR 460. The loss is small, but it is free to avoid.
+
+If the contact cost doubled to INR 1,000, I recomputed the net value over the same 13 thresholds. Now a call only pays off when the probability is above about 0.60 (1,000 divided by 1,680, the value of one expected retention), instead of about 0.30. The best threshold moves to 0.70, the top edge of the grid I tested, with a net value of INR 8,880, so the true best could be even higher. Keeping the old 0.30 would turn a profit of INR 27,160 into a loss of INR 7,840 (37 x 1,680 - 70 x 1,000).
+
+### D-5
+
+- **Offer longer contracts.** `contract_two-year` (-0.5593) and `contract_one-year` (-0.4344) are negative against month-to-month, so month-to-month subscribers should be offered a discount to move to a longer contract.
+- **React to falling data usage.** `usage_change_pct` has the largest coefficient in the model (-0.9399): the more a subscriber's October data use dropped compared with September, the higher the churn risk, so a drop in usage should trigger an early check-in call or offer before the subscriber is gone.
+- **What the coefficients do not prove:** they show association, not cause. Moving a subscriber to a two-year contract may not reduce their churn, because people who choose long contracts may simply be more loyal already, and a usage drop may be a sign of leaving rather than the reason for it. Only a test (for example offering the contract change to a random half of subscribers) could prove that an action works.
