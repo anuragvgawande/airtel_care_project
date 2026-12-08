@@ -18,6 +18,7 @@ python run_queries.py
 python part_b_reconcile.py
 python part_c_stats.py
 pytest -q tests/test_charts.py > outputs/pytest_charts.txt
+python part_d_model.py
 ```
 
 On Mac or Linux, replace the second command with `source .venv/bin/activate`.
@@ -32,6 +33,7 @@ What each command does:
 - `python part_b_reconcile.py` checks SQLite against pandas and DuckDB, writes the reconciliation and timing files, and copies the q09 result to `outputs/subscriber_features.csv`.
 - `python part_c_stats.py` writes the statistics files in `outputs/`: `descriptives.csv`, `outliers.csv`, `sampling.csv`, `clt.json`, `hypothesis_tests.csv`, `confidence_intervals.csv` and `error_rates.csv`.
 - `pytest -q tests/test_charts.py > outputs/pytest_charts.txt` runs the chart tests (`charts.py`) and saves their result.
+- `python part_d_model.py` runs the churn analysis and writes `split_and_baseline.json`, `leakage_scan.csv`, `leakage_model_comparison.csv`, `model_comparison.csv`, `imbalance_comparison.csv`, `threshold_table.csv`, `chosen_threshold.json`, `lr_coefficients.csv`, `churn_scores.csv` and `churn_scores_summary.json` in `outputs/`.
 
 ## Part A answers
 

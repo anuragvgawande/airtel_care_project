@@ -14,7 +14,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from imblearn.over_sampling import SMOTE
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
-from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_predict, cross_validate, train_test_split
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -251,6 +251,41 @@ def task5_threshold(d):
     doubled_best = {"threshold": THRESHOLDS[top], "net_value_inr": round(doubled[top], 2)}
     return table, chosen, doubled_best
 
+# ---------- Task 6: read the model and score everyone ----------
+
+def task6_score_everyone(d, threshold):
+    # coefficients of the logistic regression fitted on the training rows
+    model = make_lr().fit(d.X_train, d.y_train)
+    coefficients = pd.DataFrame({
+        "feature": d.X.columns,
+        "coefficient": model[-1].coef_[0],
+    }).round(4)
+    coefficients.to_csv("outputs/lr_coefficients.csv", index=False)
+
+    # out-of-fold probabilities for all 2,388 subscribers
+    cv = StratifiedKFold(5, shuffle=True, random_state=42)
+    oof = cross_val_predict(make_lr(), d.X, d.y, cv=cv, method="predict_proba")[:, 1]
+    probability = np.round(oof, 4)
+    band = np.where(probability >= threshold, "High",
+                    np.where(probability >= threshold / 2, "Medium", "Low"))
+    scores = pd.DataFrame({
+        "subscriber_id": d.df["subscriber_id"],
+        "churn_probability": probability,
+        "risk_band": band,
+    })
+    scores.to_csv("outputs/churn_scores.csv", index=False)
+
+    bands = ["High", "Medium", "Low"]
+    actual = d.y.to_numpy()
+    summary = {
+        "oof_roc_auc": round(float(roc_auc_score(d.y, probability)), 4),
+        "threshold": threshold,
+        "rows_per_band": {b: int((band == b).sum()) for b in bands},
+        "churn_rate_per_band": {b: round(float(actual[band == b].mean()), 4) for b in bands},
+    }
+    save_json(summary, "outputs/churn_scores_summary.json")
+    return coefficients, summary
+
 def main():
     d = prepare()
     print("encoded columns:", len(d.X.columns), list(d.X.columns))
@@ -276,6 +311,11 @@ def main():
     print(table.round(4).to_string(index=False))
     print("chosen:", chosen)
     print("contact cost doubled:", doubled_best)
+    coefficients, summary = task6_score_everyone(d, chosen["threshold"])
+    print("\n-- lr coefficients --")
+    print(coefficients.to_string(index=False))
+    print("\n-- churn scores summary --")
+    print(summary)
 
 if __name__ == "__main__":
     main()
