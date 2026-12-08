@@ -12,7 +12,8 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
+from imblearn.over_sampling import SMOTE
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
@@ -160,6 +161,96 @@ def task3_model_comparison(d):
     result.to_csv("outputs/model_comparison.csv", index=False)
     return result
 
+# ---------- Task 4: handle the imbalance three ways ----------
+
+def task4_imbalance(d):
+    # fit the gap-filler and the scaler on training rows only
+    imputer = SimpleImputer(strategy="median").fit(d.X_train)
+    scaler = StandardScaler().fit(imputer.transform(d.X_train))
+    train = scaler.transform(imputer.transform(d.X_train))
+    test = scaler.transform(imputer.transform(d.X_test))
+
+    smote_x, smote_y = SMOTE(random_state=42).fit_resample(train, d.y_train)   # training rows only
+
+    plans = [
+        ("none", LogisticRegression(max_iter=1000, random_state=42), train, d.y_train),
+        ("class_weight_balanced",
+         LogisticRegression(max_iter=1000, random_state=42, class_weight="balanced"),
+         train, d.y_train),
+        ("smote", LogisticRegression(max_iter=1000, random_state=42), smote_x, smote_y),
+    ]
+    rows = []
+    for name, model, X_fit, y_fit in plans:
+        model.fit(X_fit, y_fit)
+        predicted = model.predict(test)                         # default 0.5 cut-off
+        probability = model.predict_proba(test)[:, 1]
+        rows.append({
+            "strategy": name,
+            "accuracy": accuracy_score(d.y_test, predicted),
+            "precision": precision_score(d.y_test, predicted),
+            "recall": recall_score(d.y_test, predicted),
+            "f1": f1_score(d.y_test, predicted),
+            "roc_auc": roc_auc_score(d.y_test, probability),
+        })
+    table = pd.DataFrame(rows).round(4)
+    table.to_csv("outputs/imbalance_comparison.csv", index=False)
+
+    baseline = load_json("outputs/split_and_baseline.json")
+    baseline["smote_train_rows"] = int(len(smote_y))
+    baseline["smote_train_churners"] = int(smote_y.sum())
+    save_json(baseline, "outputs/split_and_baseline.json")
+    return table, baseline
+
+
+# ---------- Task 5: choose the threshold by money ----------
+
+CONTACT_COST = 500          # INR per contacted subscriber
+RETAIN_RATE = 0.35          # share of contacted churners we keep
+RETAIN_VALUE = 4800         # INR per retained subscriber
+THRESHOLDS = [round(0.10 + 0.05 * i, 2) for i in range(13)]     # 0.10, 0.15, ..., 0.70
+
+
+def net_value(tp, fp, contact_cost=CONTACT_COST):
+    return tp * RETAIN_RATE * RETAIN_VALUE - (tp + fp) * contact_cost
+
+
+def task5_threshold(d):
+    model = make_lr().fit(d.X_train, d.y_train)                 # the plain logistic regression
+    probability = model.predict_proba(d.X_test)[:, 1]
+    actual = d.y_test.to_numpy()
+
+    rows = []
+    for t in THRESHOLDS:
+        contacted = probability >= t                            # contacted when probability >= threshold
+        tp = int((contacted & (actual == 1)).sum())
+        fp = int((contacted & (actual == 0)).sum())
+        fn = int((~contacted & (actual == 1)).sum())
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        rows.append({"threshold": t, "tp": tp, "fp": fp, "fn": fn,
+                     "precision": precision, "recall": recall, "f1": f1,
+                     "net_value_inr": round(net_value(tp, fp), 2)})
+    table = pd.DataFrame(rows)
+
+    best = table["net_value_inr"].idxmax()                      # best money
+    f1_best = table["f1"].round(6).idxmax()                     # best F1 (a tie takes the lower threshold)
+    chosen = {
+        "threshold": float(table.loc[best, "threshold"]),
+        "net_value_inr": float(table.loc[best, "net_value_inr"]),
+        "f1_optimal_threshold": float(table.loc[f1_best, "threshold"]),
+        "net_value_at_f1_optimal_inr": float(table.loc[f1_best, "net_value_inr"]),
+    }
+    save_json(chosen, "outputs/chosen_threshold.json")
+    table.round({"precision": 4, "recall": 4, "f1": 4}).to_csv(
+        "outputs/threshold_table.csv", index=False)
+
+    # what if a contact cost INR 1,000 (printed only, used in README answer D-4)
+    doubled = [net_value(tp, fp, 1000) for tp, fp in zip(table["tp"], table["fp"])]
+    top = int(np.argmax(doubled))
+    doubled_best = {"threshold": THRESHOLDS[top], "net_value_inr": round(doubled[top], 2)}
+    return table, chosen, doubled_best
+
 def main():
     d = prepare()
     print("encoded columns:", len(d.X.columns), list(d.X.columns))
@@ -175,7 +266,16 @@ def main():
     models = task3_model_comparison(d)
     print("\n-- model comparison --")
     print(models[["model", "cv_f1_mean", "cv_auc_mean", "cv_accuracy_mean", "train_accuracy_mean"]].to_string(index=False))
+    imbalance, baseline = task4_imbalance(d)
+    print("\n-- imbalance comparison --")
+    print(imbalance.to_string(index=False))
+    print("smote rows:", baseline["smote_train_rows"], "| smote churners:", baseline["smote_train_churners"])
 
+    table, chosen, doubled_best = task5_threshold(d)
+    print("\n-- threshold table --")
+    print(table.round(4).to_string(index=False))
+    print("chosen:", chosen)
+    print("contact cost doubled:", doubled_best)
 
 if __name__ == "__main__":
     main()
