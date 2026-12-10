@@ -130,3 +130,13 @@ If the contact cost doubled to INR 1,000, I recomputed the net value over the sa
 - **Offer longer contracts.** `contract_two-year` (-0.5593) and `contract_one-year` (-0.4344) are negative against month-to-month, so month-to-month subscribers should be offered a discount to move to a longer contract.
 - **React to falling data usage.** `usage_change_pct` has the largest coefficient in the model (-0.9399): the more a subscriber's October data use dropped compared with September, the higher the churn risk, so a drop in usage should trigger an early check-in call or offer before the subscriber is gone.
 - **What the coefficients do not prove:** they show association, not cause. Moving a subscriber to a two-year contract may not reduce their churn, because people who choose long contracts may simply be more loyal already, and a usage drop may be a sign of leaving rather than the reason for it. Only a test (for example offering the contract change to a random half of subscribers) could prove that an action works.
+
+## Part E answers
+
+### E-1. Trade-off
+
+The second attempt is worth it. It rescued 63 tickets that failed the first time (accepted went from 230 to 293 of 300, so 63 of the 70 first-try failures were fixed after being told what was wrong), and the price was 0.2333 more model calls per ticket on average (1.0000 to 1.2333) and 51,529 more prompt characters (194,669 to 246,198, about 26% more). The third attempt bought nothing: accepted stayed at 293 and rejected at 7, while the cost still grew to 1.2567 calls per ticket and 251,467 characters (5,269 more). So I would ship `max_attempts = 2`.
+
+The 7 rejected tickets all failed with a parse error, and a third try did not help them either. That teaches me that a retry only works when the model can fix the problem after being told about it; if it keeps returning something that is not JSON, more tries just burn money. After the last retry the ticket must go to a different path, such as a human review list, instead of being lost or retried forever.
+
+Prompt cleaning (removing exclamation marks and extra spaces) cut the ticket text sent to the model from 30,747 to 28,469 characters, which is 7.41% less.
