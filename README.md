@@ -23,6 +23,7 @@ python part_e_extract.py
 python rag.py
 python guards.py
 pytest -q tests/test_app.py > outputs/pytest_app.txt
+python part_e_queue.py
 ```
 
 On Mac or Linux, replace the second command with `source .venv/bin/activate`.
@@ -42,6 +43,7 @@ What each command does:
 - `python rag.py` runs the grounded retrieval grid and writes `retrieval_eval.csv`, `rag_choice.json` and `prompt_ablation.csv`.
 - `python guards.py` runs the guard-rail tests and the rate limiter and writes `guard_results.csv` and `rate_limit_results.csv`.
 - `pytest -q tests/test_app.py > outputs/pytest_app.txt` runs the console tests. To try the console by hand, run `streamlit run app.py`; it opens only on `localhost`.
+- `python part_e_queue.py` builds the two 25-ticket queues and writes `priority_queue.csv` and `queue_evaluation.json`.
 
 ## Part A answers
 
